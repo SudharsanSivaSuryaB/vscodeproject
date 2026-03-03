@@ -84,6 +84,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let task = await getDailyTask(todayKey);
 
       if (!task) {
+        // No task yet today — generate fresh
+        task = generateTask();
+        await saveDailyTask(todayKey, task);
+      } else if (!task.durationMinutes && task.status === "PENDING") {
+        // Old task without durationMinutes (pre-migration) — regenerate so timer is correct
         task = generateTask();
         await saveDailyTask(todayKey, task);
       } else if (task.status === "ACTIVE" && task.deadline < Date.now()) {
@@ -134,9 +139,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // ─── Accept task ──────────────────────────────────────────────────────────
+  // Deadline is recalculated from accept time + task's actual duration,
+  // not the original 24h accept window.
   const acceptTask = useCallback(async () => {
     if (!todayTask) return;
-    const updated: DailyTask = { ...todayTask, status: "ACTIVE", acceptedAt: Date.now() };
+    const now = Date.now();
+    const durationMs = (todayTask.durationMinutes ?? 60) * 60 * 1000;
+    const updated: DailyTask = {
+      ...todayTask,
+      status: "ACTIVE",
+      acceptedAt: now,
+      deadline: now + durationMs, // Real countdown based on task duration
+    };
     setTodayTask(updated);
     await saveDailyTask(getTodayKey(), updated);
   }, [todayTask]);

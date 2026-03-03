@@ -1,4 +1,4 @@
-// HomeScreen - Daily task display with accept/reject actions, active timer, and completion state
+// HomeScreen - Daily task display with accept/reject, countdown timer, and completion state
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   View,
@@ -7,7 +7,7 @@ import {
   ScrollView,
   Pressable,
   Platform,
-  Alert,
+  Modal,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
@@ -15,10 +15,6 @@ import Animated, {
   useAnimatedStyle,
   withSpring,
   withTiming,
-  withSequence,
-  withRepeat,
-  Easing,
-  runOnJS,
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -28,10 +24,10 @@ import { useApp } from "@/context/AppContext";
 import { TaskCard } from "@/components/TaskCard";
 import { CountdownTimer } from "@/components/CountdownTimer";
 import { XPBar } from "@/components/XPBar";
-import { getTodayKey } from "@/utils/taskGenerator";
-import { calculateLevel, getLevelTitle } from "@/utils/levelCalculator";
+import { formatDuration } from "@/utils/taskGenerator";
+import { calculateLevel } from "@/utils/levelCalculator";
 
-// ─── Success animation overlay ────────────────────────────────────────────────
+// ─── Success overlay (pure JS timer, no runOnJS in animation) ─────────────────
 function SuccessOverlay({ visible, onDone }: { visible: boolean; onDone: () => void }) {
   const opacity = useSharedValue(0);
   const scale = useSharedValue(0.5);
@@ -40,10 +36,10 @@ function SuccessOverlay({ visible, onDone }: { visible: boolean; onDone: () => v
     if (visible) {
       opacity.value = withTiming(1, { duration: 300 });
       scale.value = withSpring(1, { damping: 12, stiffness: 200 });
-      const t = setTimeout(() => {
-        opacity.value = withTiming(0, { duration: 400 }, () => runOnJS(onDone)());
-      }, 2000);
+      const t = setTimeout(onDone, 2400);
       return () => clearTimeout(t);
+    } else {
+      opacity.value = withTiming(0, { duration: 300 });
     }
   }, [visible]);
 
@@ -54,19 +50,78 @@ function SuccessOverlay({ visible, onDone }: { visible: boolean; onDone: () => v
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, styles.successOverlay, overlayStyle]}>
-      <Animated.View style={[styles.successIcon, iconStyle]}>
+      <Animated.View style={iconStyle}>
         <Ionicons name="checkmark-circle" size={80} color={colors.success} />
       </Animated.View>
-      <Text style={styles.successTitle}>Task Complete!</Text>
+      <Text style={styles.successTitle}>Mission Complete!</Text>
       <Text style={styles.successSub}>XP Rewarded</Text>
     </Animated.View>
   );
 }
 
+// ─── Reject confirmation modal (cross-platform, no Alert.alert) ────────────────
+function RejectConfirmModal({
+  visible,
+  onCancel,
+  onConfirm,
+}: {
+  visible: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const opacity = useSharedValue(0);
+  const scale = useSharedValue(0.9);
+
+  useEffect(() => {
+    if (visible) {
+      opacity.value = withTiming(1, { duration: 200 });
+      scale.value = withSpring(1, { damping: 16, stiffness: 200 });
+    } else {
+      opacity.value = withTiming(0, { duration: 150 });
+      scale.value = withTiming(0.9, { duration: 150 });
+    }
+  }, [visible]);
+
+  const overlayStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  const boxStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+
+  return (
+    <Modal transparent visible={visible} animationType="none" onRequestClose={onCancel}>
+      <Animated.View style={[styles.modalBackdrop, overlayStyle]}>
+        <Animated.View style={[styles.modalBox, boxStyle]}>
+          <View style={styles.modalIconWrap}>
+            <Ionicons name="warning" size={36} color={colors.danger} />
+          </View>
+          <Text style={styles.modalTitle}>Reject Mission?</Text>
+          <Text style={styles.modalBody}>
+            Rejecting activates Lock Mode for 2 hours and deducts 20 XP. Your streak will reset.
+          </Text>
+          <View style={styles.modalActions}>
+            <Pressable
+              style={({ pressed }) => [styles.modalCancelBtn, { opacity: pressed ? 0.7 : 1 }]}
+              onPress={onCancel}
+            >
+              <Text style={styles.modalCancelText}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              style={({ pressed }) => [styles.modalConfirmBtn, { opacity: pressed ? 0.7 : 1 }]}
+              onPress={onConfirm}
+            >
+              <Text style={styles.modalConfirmText}>Reject</Text>
+            </Pressable>
+          </View>
+        </Animated.View>
+      </Animated.View>
+    </Modal>
+  );
+}
+
+// ─── Main screen ─────────────────────────────────────────────────────────────
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const { profile, todayTask, isLocked, acceptTask, rejectTask, completeTask, failTask } = useApp();
   const [showSuccess, setShowSuccess] = useState(false);
+  const [showRejectModal, setShowRejectModal] = useState(false);
 
   // Redirect to lock screen if locked
   useEffect(() => {
@@ -80,22 +135,15 @@ export default function HomeScreen() {
     await acceptTask();
   }, [acceptTask]);
 
+  // Open the custom reject confirmation modal
   const handleReject = useCallback(() => {
-    Alert.alert(
-      "Reject Task?",
-      "Rejecting triggers Lock Mode for 2 hours and deducts 20 XP. Are you sure?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Reject",
-          style: "destructive",
-          onPress: async () => {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-            await rejectTask();
-          },
-        },
-      ]
-    );
+    setShowRejectModal(true);
+  }, []);
+
+  const handleRejectConfirm = useCallback(async () => {
+    setShowRejectModal(false);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    await rejectTask();
   }, [rejectTask]);
 
   const handleComplete = useCallback(async () => {
@@ -117,8 +165,6 @@ export default function HomeScreen() {
     );
   }
 
-  const level = calculateLevel(profile.totalXP);
-  const levelTitle = getLevelTitle(level);
   const isActive = todayTask.status === "ACTIVE";
   const isCompleted = todayTask.status === "COMPLETED";
   const isFailed = todayTask.status === "FAILED";
@@ -151,13 +197,13 @@ export default function HomeScreen() {
           <XPBar totalXP={profile.totalXP} compact />
         </View>
 
-        {/* Daily task header */}
+        {/* Section label */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Today's Mission</Text>
           <Text style={styles.dateText}>{formatDate()}</Text>
         </View>
 
-        {/* PENDING: Show task card with accept/reject */}
+        {/* PENDING: task card with accept/reject */}
         {isPending && (
           <TaskCard
             task={todayTask}
@@ -166,13 +212,22 @@ export default function HomeScreen() {
           />
         )}
 
-        {/* ACTIVE: Show timer and complete button */}
+        {/* ACTIVE: timer + complete button */}
         {isActive && (
           <View style={[styles.activeCard, { borderColor: categoryColor + "44" }]}>
-            <View style={[styles.activeBadge, { backgroundColor: colors.successGlow }]}>
-              <Ionicons name="radio-button-on" size={10} color={colors.success} />
-              <Text style={[styles.activeBadgeText, { color: colors.success }]}>ACTIVE</Text>
+            <View style={styles.activeHeader}>
+              <View style={[styles.activeBadge, { backgroundColor: colors.successGlow }]}>
+                <Ionicons name="radio-button-on" size={10} color={colors.success} />
+                <Text style={[styles.activeBadgeText, { color: colors.success }]}>ACTIVE</Text>
+              </View>
+              <View style={[styles.durationBadge, { backgroundColor: colors.categoryGlow[todayTask.category] }]}>
+                <Ionicons name="time-outline" size={12} color={categoryColor} />
+                <Text style={[styles.durationBadgeText, { color: categoryColor }]}>
+                  {formatDuration(todayTask.durationMinutes ?? 60)}
+                </Text>
+              </View>
             </View>
+
             <Text style={styles.activeTitle}>{todayTask.title}</Text>
             <Text style={styles.activeDesc}>{todayTask.description}</Text>
 
@@ -180,7 +235,7 @@ export default function HomeScreen() {
               <CountdownTimer
                 deadline={todayTask.deadline}
                 accentColor={categoryColor}
-                label="Complete Before"
+                label="Time Remaining"
                 onExpire={handleExpire}
               />
             </View>
@@ -198,7 +253,7 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {/* COMPLETED: Success state */}
+        {/* COMPLETED */}
         {isCompleted && (
           <View style={[styles.resultCard, { borderColor: colors.success + "44" }]}>
             <Ionicons name="checkmark-circle" size={56} color={colors.success} />
@@ -213,7 +268,7 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {/* FAILED: Failure state */}
+        {/* FAILED */}
         {isFailed && (
           <View style={[styles.resultCard, { borderColor: colors.danger + "44" }]}>
             <Ionicons name="close-circle" size={56} color={colors.danger} />
@@ -225,6 +280,14 @@ export default function HomeScreen() {
         )}
       </ScrollView>
 
+      {/* Reject confirmation modal */}
+      <RejectConfirmModal
+        visible={showRejectModal}
+        onCancel={() => setShowRejectModal(false)}
+        onConfirm={handleRejectConfirm}
+      />
+
+      {/* Success overlay */}
       <SuccessOverlay visible={showSuccess} onDone={() => setShowSuccess(false)} />
     </View>
   );
@@ -258,13 +321,13 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingTop: 16,
     gap: 20,
+    ...(Platform.OS === "web" ? { paddingTop: 67 + 16 } : {}),
   },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 24,
-    ...(Platform.OS === "web" ? { paddingTop: 67 } : {}),
   },
   greeting: {
     fontSize: 14,
@@ -325,11 +388,15 @@ const styles = StyleSheet.create({
     gap: 16,
     borderWidth: 1,
   },
+  activeHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
   activeBadge: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    alignSelf: "flex-start",
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 20,
@@ -338,6 +405,18 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: "Poppins_700Bold",
     letterSpacing: 1.5,
+  },
+  durationBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 20,
+  },
+  durationBadgeText: {
+    fontSize: 12,
+    fontFamily: "Poppins_600SemiBold",
   },
   activeTitle: {
     fontSize: 22,
@@ -408,13 +487,12 @@ const styles = StyleSheet.create({
   },
   // Success overlay
   successOverlay: {
-    backgroundColor: "rgba(0, 0, 0, 0.9)",
+    backgroundColor: "rgba(0, 0, 0, 0.92)",
     alignItems: "center",
     justifyContent: "center",
     gap: 16,
     zIndex: 100,
   },
-  successIcon: {},
   successTitle: {
     fontSize: 28,
     fontFamily: "Poppins_700Bold",
@@ -424,5 +502,78 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: "Poppins_400Regular",
     color: colors.textSecondary,
+  },
+  // Reject modal
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.75)",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24,
+  },
+  modalBox: {
+    backgroundColor: colors.card,
+    borderRadius: 24,
+    padding: 28,
+    width: "100%",
+    maxWidth: 360,
+    alignItems: "center",
+    gap: 12,
+    borderWidth: 1,
+    borderColor: colors.danger + "40",
+  },
+  modalIconWrap: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: colors.dangerGlow,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontFamily: "Poppins_700Bold",
+    color: colors.text,
+    textAlign: "center",
+  },
+  modalBody: {
+    fontSize: 14,
+    fontFamily: "Poppins_400Regular",
+    color: colors.textSecondary,
+    textAlign: "center",
+    lineHeight: 22,
+    marginBottom: 8,
+  },
+  modalActions: {
+    flexDirection: "row",
+    gap: 12,
+    width: "100%",
+  },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: colors.surface,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: colors.cardBorder,
+  },
+  modalCancelText: {
+    fontSize: 15,
+    fontFamily: "Poppins_600SemiBold",
+    color: colors.textSecondary,
+  },
+  modalConfirmBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: colors.danger,
+    alignItems: "center",
+  },
+  modalConfirmText: {
+    fontSize: 15,
+    fontFamily: "Poppins_700Bold",
+    color: "#fff",
   },
 });

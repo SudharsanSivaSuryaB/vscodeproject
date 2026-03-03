@@ -15,11 +15,11 @@ import Animated, {
   withTiming,
   withDelay,
   withRepeat,
-  runOnJS,
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import colors from "@/constants/colors";
 import type { DailyTask, TaskCategory } from "@/utils/taskGenerator";
+import { formatDuration } from "@/utils/taskGenerator";
 
 const CATEGORY_ICONS: Record<TaskCategory, keyof typeof Ionicons.glyphMap> = {
   Study: "book-outline",
@@ -38,6 +38,7 @@ export function TaskCard({ task, onAccept, onReject }: TaskCardProps) {
   const categoryColor = colors.categories[task.category];
   const categoryGlow = colors.categoryGlow[task.category];
   const icon = CATEGORY_ICONS[task.category];
+  const duration = formatDuration(task.durationMinutes ?? 60);
 
   // Card reveal animation
   const opacity = useSharedValue(0);
@@ -48,7 +49,7 @@ export function TaskCard({ task, onAccept, onReject }: TaskCardProps) {
   const acceptScale = useSharedValue(1);
   const glowOpacity = useSharedValue(0.4);
 
-  // Reject button animation
+  // Reject button shake
   const rejectTranslateX = useSharedValue(0);
 
   useEffect(() => {
@@ -57,7 +58,7 @@ export function TaskCard({ task, onAccept, onReject }: TaskCardProps) {
     translateY.value = withDelay(100, withSpring(0, { damping: 16, stiffness: 120 }));
     cardScale.value = withDelay(100, withSpring(1, { damping: 16, stiffness: 120 }));
 
-    // Pulsing glow on accept button (no custom easing for compatibility)
+    // Pulsing glow on accept button
     glowOpacity.value = withRepeat(
       withSequence(
         withTiming(1, { duration: 900 }),
@@ -85,45 +86,54 @@ export function TaskCard({ task, onAccept, onReject }: TaskCardProps) {
     transform: [{ translateX: rejectTranslateX.value }],
   }));
 
+  // ── Fix: call onAccept directly in JS — no runOnJS in worklet callback ──
   const handleAccept = () => {
     acceptScale.value = withSequence(
       withSpring(0.93),
       withSpring(1, { damping: 12 })
     );
-    runOnJS(onAccept)();
+    onAccept(); // Direct call — always fires regardless of animation state
   };
 
+  // ── Fix: shake plays as visual feedback, onReject fires immediately ──
   const handleReject = () => {
     rejectTranslateX.value = withSequence(
-      withTiming(-8, { duration: 60 }),
-      withTiming(8, { duration: 60 }),
-      withTiming(-6, { duration: 60 }),
-      withTiming(6, { duration: 60 }),
-      withTiming(-3, { duration: 60 }),
-      withTiming(0, { duration: 60 }, () => {
-        runOnJS(onReject)();
-      })
+      withTiming(-8, { duration: 55 }),
+      withTiming(8, { duration: 55 }),
+      withTiming(-6, { duration: 55 }),
+      withTiming(6, { duration: 55 }),
+      withTiming(-3, { duration: 55 }),
+      withTiming(0, { duration: 55 })
     );
+    onReject(); // Direct call — no animation callback dependency
   };
 
   return (
     <Animated.View style={[styles.card, cardStyle]}>
-      {/* Category badge */}
-      <View style={[styles.categoryBadge, { backgroundColor: categoryGlow }]}>
-        <Ionicons name={icon} size={14} color={categoryColor} />
-        <Text style={[styles.categoryText, { color: categoryColor }]}>{task.category}</Text>
-      </View>
-
-      {/* XP reward */}
-      <View style={styles.xpBadge}>
-        <Ionicons name="star" size={12} color={colors.warning} />
-        <Text style={styles.xpText}>+{task.xpReward} XP</Text>
+      {/* Header row: category + XP */}
+      <View style={styles.headerRow}>
+        <View style={[styles.categoryBadge, { backgroundColor: categoryGlow }]}>
+          <Ionicons name={icon} size={14} color={categoryColor} />
+          <Text style={[styles.categoryText, { color: categoryColor }]}>{task.category}</Text>
+        </View>
+        <View style={styles.xpBadge}>
+          <Ionicons name="star" size={12} color={colors.warning} />
+          <Text style={styles.xpText}>+{task.xpReward} XP</Text>
+        </View>
       </View>
 
       {/* Task content */}
       <View style={styles.content}>
         <Text style={styles.title}>{task.title}</Text>
         <Text style={styles.description}>{task.description}</Text>
+      </View>
+
+      {/* Duration chip — shows how long the timer will be once accepted */}
+      <View style={[styles.durationChip, { backgroundColor: categoryGlow, borderColor: categoryColor + "40" }]}>
+        <Ionicons name="time-outline" size={14} color={categoryColor} />
+        <Text style={[styles.durationText, { color: categoryColor }]}>
+          {duration} timer starts on accept
+        </Text>
       </View>
 
       {/* Divider */}
@@ -139,7 +149,7 @@ export function TaskCard({ task, onAccept, onReject }: TaskCardProps) {
           </Pressable>
         </Animated.View>
 
-        {/* Accept button */}
+        {/* Accept button with pulse glow */}
         <Animated.View style={[styles.acceptWrapper, acceptBtnStyle]}>
           <Animated.View style={[styles.acceptGlow, acceptGlowStyle]} />
           <Pressable style={styles.acceptBtn} onPress={handleAccept}>
@@ -160,16 +170,21 @@ const styles = StyleSheet.create({
     marginHorizontal: 20,
     borderWidth: 1,
     borderColor: colors.cardBorder,
+    gap: 0,
+  },
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 16,
   },
   categoryBadge: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    alignSelf: "flex-start",
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
-    marginBottom: 16,
   },
   categoryText: {
     fontSize: 12,
@@ -177,9 +192,6 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   xpBadge: {
-    position: "absolute",
-    top: 24,
-    right: 24,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
@@ -195,7 +207,7 @@ const styles = StyleSheet.create({
   },
   content: {
     gap: 10,
-    marginBottom: 24,
+    marginBottom: 16,
   },
   title: {
     fontSize: 22,
@@ -208,6 +220,21 @@ const styles = StyleSheet.create({
     fontFamily: "Poppins_400Regular",
     color: colors.textSecondary,
     lineHeight: 22,
+  },
+  durationChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    alignSelf: "flex-start",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1,
+    marginBottom: 20,
+  },
+  durationText: {
+    fontSize: 12,
+    fontFamily: "Poppins_600SemiBold",
   },
   divider: {
     height: 1,
