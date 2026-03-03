@@ -1,0 +1,234 @@
+Create a complete React Native mobile application using Expo and TypeScript called "Empower Degree".
+
+IMPORTANT REQUIREMENTS:
+- The project MUST run inside Replit.
+- It must work using: npx expo start
+- Include comments explaining each file and major logic section.
+- Provide clean folder structure.
+- Ensure there are no missing imports or broken dependencies.
+
+====================================================
+TECH STACK
+====================================================
+- Expo (React Native)
+- TypeScript
+- React Navigation
+- Zustand (state management)
+- Firebase Authentication
+- Firestore Database
+- Expo SecureStore
+- Lottie animations
+
+====================================================
+PROJECT STRUCTURE
+====================================================
+
+Provide this folder structure:
+
+/App.tsx
+/firebase.ts
+/store/useAppStore.ts
+/navigation/AppNavigator.tsx
+
+/screens/
+  SplashScreen.tsx
+  AuthScreen.tsx
+  HomeScreen.tsx
+  TaskScreen.tsx
+  LockScreen.tsx
+  ProgressScreen.tsx
+  ProfileScreen.tsx
+  SettingsScreen.tsx
+
+/components/
+  TaskCard.tsx
+  CountdownTimer.tsx
+  AnimatedButton.tsx
+
+/utils/
+  taskGenerator.ts
+  levelCalculator.ts
+
+Explain at the top of each file what the file does.
+
+====================================================
+APP FUNCTIONALITY
+====================================================
+
+This is a daily discipline mobile app.
+
+1. DAILY TASK SYSTEM
+
+On app launch:
+- Check Firestore if user has a task for today.
+- If not, generate a task using taskGenerator.ts.
+- Task categories:
+    Study
+    Exercise
+    Personal Growth
+    Productivity
+
+Each task contains:
+- title
+- description
+- category
+- xpReward
+- deadline (24 hours from creation)
+- status (PENDING | ACTIVE | COMPLETED | FAILED)
+
+Display animated task card on HomeScreen.
+
+Buttons:
+- ACCEPT
+- REJECT
+
+If ACCEPT:
+- Set status to ACTIVE
+- Start countdown timer
+
+If COMPLETE before deadline:
+- Award XP
+- Increase streak
+- Update Firestore
+- Show success animation
+
+If REJECT or deadline expires:
+- Trigger Lock Mode
+
+====================================================
+2. LOCK MODE SYSTEM
+====================================================
+
+If lock is triggered:
+- Navigate to LockScreen
+- Disable back navigation
+- Hide tab navigation
+- Only allow:
+    Emergency Call button (Linking.openURL('tel:'))
+    Mail button (Linking.openURL('mailto:'))
+
+Lock duration:
+- 2 hours default
+- Save lockUntil timestamp in SecureStore
+- Persist lock even after app restart
+
+On App.tsx load:
+- Check SecureStore
+- If lockUntil > current time:
+    Always navigate to LockScreen
+
+If app goes to background during lock:
+- Extend lock time by 10 minutes
+
+====================================================
+3. GAMIFICATION SYSTEM
+====================================================
+
+Implement:
+
+XP system stored in Firestore.
+
+Level formula:
+level = floor(sqrt(totalXP / 100))
+
+Track:
+- current streak
+- longest streak
+
+XP rewards:
+Study: 100
+Exercise: 80
+Personal Growth: 70
+Productivity: 60
+
+Missing task:
+- Reset streak
+- Deduct 20 XP
+
+====================================================
+4. NAVIGATION
+====================================================
+
+Use React Navigation Stack.
+
+If locked:
+- Only LockScreen accessible.
+
+Protect all screens using lock state check.
+
+====================================================
+5. FIREBASE SETUP
+====================================================
+
+Provide firebase.ts file with:
+- Firebase initialization
+- Auth setup
+- Firestore setup
+
+Add comments explaining:
+- Where user should paste Firebase config
+- How to create Firebase project
+
+====================================================
+6. UI REQUIREMENTS
+====================================================
+
+Theme:
+- Dark background
+- Neon blue accent
+- Glassmorphism task cards
+- Smooth transitions
+
+Include:
+- Task reveal animation
+- Accept button pulse animation
+- Reject button shake animation
+- Success animation
+- Lock screen dramatic style
+
+====================================================
+7. OUTPUT REQUIREMENTS
+====================================================
+
+- Provide full code for all files.
+- Add clear comments explaining logic.
+- Ensure imports are correct.
+- Ensure it runs in Replit with:
+
+    npx create-expo-app .
+    npm install
+    npx expo start
+
+- Provide final instructions section at the bottom explaining:
+    1. How to install dependencies
+    2. How to add Firebase credentials
+    3. How to start the project in Replit
+
+Do not leave placeholders without explanation.
+Make the code production-ready but beginner-friendly.
+🔥 How To Use This
+
+Create new Node.js Repl in Replit
+
+Run:
+
+npx create-expo-app .
+
+Install dependencies:
+
+npm install firebase zustand @react-navigation/native @react-navigation/native-stack expo-secure-store lottie-react-native
+
+Paste the AI-generated files
+
+Run:
+
+npx expo start
+🎯 What This Prompt Guarantees
+
+✔ Fully structured Expo app
+✔ Commented code
+✔ Clean folder system
+✔ Firebase integration
+✔ Persistent lock system
+✔ Daily real-life task logic
+✔ Runs properly inside Replit
