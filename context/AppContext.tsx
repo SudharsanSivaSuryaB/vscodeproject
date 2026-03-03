@@ -91,8 +91,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // Old task without durationMinutes (pre-migration) — regenerate so timer is correct
         task = generateTask();
         await saveDailyTask(todayKey, task);
+      } else if (task.status === "ACTIVE" && task.acceptedAt && task.durationMinutes) {
+        // Always recalculate the deadline from acceptedAt + durationMinutes
+        // This fixes tasks that were accepted before the timer fix was deployed (old 24h deadline)
+        const correctDeadline = task.acceptedAt + task.durationMinutes * 60 * 1000;
+        if (task.deadline !== correctDeadline) {
+          task.deadline = correctDeadline;
+          await saveDailyTask(todayKey, task);
+        }
+        // Now check if the corrected deadline has already passed
+        if (task.deadline < Date.now()) {
+          task.status = "FAILED";
+          await saveDailyTask(todayKey, task);
+        }
       } else if (task.status === "ACTIVE" && task.deadline < Date.now()) {
-        // Task expired while active
+        // Task expired while active (no acceptedAt/durationMinutes — fallback)
         task.status = "FAILED";
         await saveDailyTask(todayKey, task);
       }

@@ -130,10 +130,9 @@ export function TaskCard({ task, onAccept, onReject }: TaskCardProps) {
 
       {/* Duration chip — shows how long the timer will be once accepted */}
       <View style={[styles.durationChip, { backgroundColor: categoryGlow, borderColor: categoryColor + "40" }]}>
-        <Ionicons name="time-outline" size={14} color={categoryColor} />
-        <Text style={[styles.durationText, { color: categoryColor }]}>
-          {duration} timer starts on accept
-        </Text>
+        <Ionicons name="timer-outline" size={14} color={categoryColor} />
+        <Text style={[styles.durationText, { color: categoryColor }]}>{duration}</Text>
+        <Text style={[styles.durationSub, { color: categoryColor + "99" }]}>· starts on accept</Text>
       </View>
 
       {/* Divider */}
@@ -233,8 +232,12 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   durationText: {
-    fontSize: 12,
-    fontFamily: "Poppins_600SemiBold",
+    fontSize: 13,
+    fontFamily: "Poppins_700Bold",
+  },
+  durationSub: {
+    fontSize: 11,
+    fontFamily: "Poppins_400Regular",
   },
   divider: {
     height: 1,
