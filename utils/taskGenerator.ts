@@ -1,5 +1,5 @@
-// taskGenerator.ts - Generates daily discipline tasks for users
-// Each task has a category, title, description, XP reward, duration, and 24h accept-window deadline
+// taskGenerator.ts - Generates the daily ordered mission queue for Celestial Order
+// XP formula: 1 minute = 0.5 XP (rounded)
 
 export type TaskCategory = "Study" | "Exercise" | "Personal Growth" | "Productivity";
 export type TaskStatus = "PENDING" | "ACTIVE" | "COMPLETED" | "FAILED";
@@ -9,22 +9,29 @@ export interface DailyTask {
   title: string;
   description: string;
   category: TaskCategory;
-  xpReward: number;
-  durationMinutes: number; // How long the user has to COMPLETE the task once accepted
-  deadline: number;        // Unix timestamp (ms) — 24h accept window; updated on accept to acceptedAt + duration
+  xpReward: number;         // Derived: Math.round(durationMinutes * 0.5)
+  durationMinutes: number;  // How long the user has once they accept
+  deadline: number;         // ms — 24h accept window; updated on accept to acceptedAt + duration
   createdAt: number;
   status: TaskStatus;
   acceptedAt?: number;
   completedAt?: number;
 }
 
-// XP rewards per category
-export const CATEGORY_XP: Record<TaskCategory, number> = {
-  Study: 100,
-  Exercise: 80,
-  "Personal Growth": 70,
-  Productivity: 60,
-};
+// Ordered queue of all 4 daily missions
+export interface DailyQueue {
+  tasks: DailyTask[];
+  currentIndex: number; // which task is currently PENDING/ACTIVE
+}
+
+// XP formula: 1 minute = 0.5 XP
+export const XP_PER_MINUTE = 0.5;
+export function calcXP(durationMinutes: number): number {
+  return Math.max(1, Math.round(durationMinutes * XP_PER_MINUTE));
+}
+
+// Fixed order: one mission per category per day
+const QUEUE_ORDER: TaskCategory[] = ["Study", "Exercise", "Personal Growth", "Productivity"];
 
 // Task templates — each includes durationMinutes so the countdown is accurate
 const TASK_TEMPLATES: Record<TaskCategory, Array<{ title: string; description: string; durationMinutes: number }>> = {
@@ -178,52 +185,41 @@ const TASK_TEMPLATES: Record<TaskCategory, Array<{ title: string; description: s
   ],
 };
 
-// Generate a unique ID without uuid package
 function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 }
 
-// Pick a random item from an array
 function randomFrom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-// Determine today's category based on the day of the week for variety
-function getDayCategory(): TaskCategory {
-  const categories: TaskCategory[] = ["Study", "Exercise", "Personal Growth", "Productivity"];
-  const dayOfWeek = new Date().getDay();
-  const baseIndex = dayOfWeek % categories.length;
-  const offset = Math.floor(Math.random() * 2);
-  return categories[(baseIndex + offset) % categories.length];
-}
-
-// Format duration for display: e.g. 90 → "90 min", 120 → "2 hrs", 480 → "8 hrs"
+// Format duration for display: 15 → "15 min", 120 → "2 hrs", 480 → "8 hrs"
 export function formatDuration(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;
   const hrs = minutes / 60;
-  return hrs === Math.floor(hrs) ? `${Math.floor(hrs)} hr${hrs > 1 ? "s" : ""}` : `${hrs.toFixed(1)} hrs`;
+  return hrs === Math.floor(hrs)
+    ? `${Math.floor(hrs)} hr${hrs > 1 ? "s" : ""}`
+    : `${hrs.toFixed(1)} hrs`;
 }
 
-// Generate a fresh daily task.
-// The deadline is the 24-hour accept window. Once accepted, AppContext recalculates
-// deadline = acceptedAt + durationMinutes * 60 * 1000.
-export function generateTask(): DailyTask {
-  const category = getDayCategory();
-  const templates = TASK_TEMPLATES[category];
-  const template = randomFrom(templates);
+// Generate the daily ordered queue (one task per category, fixed order)
+export function generateDailyQueue(): DailyQueue {
   const now = Date.now();
-
-  return {
-    id: generateId(),
-    title: template.title,
-    description: template.description,
-    category,
-    xpReward: CATEGORY_XP[category],
-    durationMinutes: template.durationMinutes,
-    deadline: now + 24 * 60 * 60 * 1000, // 24h accept window
-    createdAt: now,
-    status: "PENDING",
-  };
+  const tasks: DailyTask[] = QUEUE_ORDER.map((category) => {
+    const template = randomFrom(TASK_TEMPLATES[category]);
+    return {
+      id: generateId(),
+      title: template.title,
+      description: template.description,
+      category,
+      xpReward: calcXP(template.durationMinutes),
+      durationMinutes: template.durationMinutes,
+      deadline: now + 24 * 60 * 60 * 1000, // 24h accept window
+      createdAt: now,
+      status: "PENDING",
+    };
+  });
+  return { tasks, currentIndex: 0 };
 }
 
 // Get today's date string (YYYY-MM-DD)

@@ -2,14 +2,13 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import type { DailyTask } from "./taskGenerator";
+import type { DailyTask, DailyQueue } from "./taskGenerator";
 
 // ─── Keys ────────────────────────────────────────────────────────────────────
 const KEYS = {
-  USER_PROFILE: "empower_user_profile",
-  TASK_PREFIX: "empower_task_",
-  LOCK_UNTIL: "empower_lock_until",
-  STATS: "empower_stats",
+  USER_PROFILE: "celestial_user_profile",
+  QUEUE_PREFIX: "celestial_queue_",
+  LOCK_UNTIL: "celestial_lock_until",
 } as const;
 
 // ─── User Profile ─────────────────────────────────────────────────────────────
@@ -37,7 +36,9 @@ const DEFAULT_PROFILE: UserProfile = {
 
 export async function getUserProfile(): Promise<UserProfile> {
   try {
-    const data = await AsyncStorage.getItem(KEYS.USER_PROFILE);
+    // Try new key first, then legacy key for migration
+    let data = await AsyncStorage.getItem(KEYS.USER_PROFILE);
+    if (!data) data = await AsyncStorage.getItem("empower_user_profile");
     if (!data) return { ...DEFAULT_PROFILE, createdAt: Date.now() };
     return JSON.parse(data) as UserProfile;
   } catch {
@@ -49,23 +50,34 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
   await AsyncStorage.setItem(KEYS.USER_PROFILE, JSON.stringify(profile));
 }
 
-// ─── Daily Task ───────────────────────────────────────────────────────────────
-export async function getDailyTask(dateKey: string): Promise<DailyTask | null> {
+// ─── Daily Queue ──────────────────────────────────────────────────────────────
+// Stores the full ordered set of 4 daily missions and which one is current.
+// Falls back gracefully if stored data is in the old single-task format.
+export async function getDailyQueue(dateKey: string): Promise<DailyQueue | null> {
   try {
-    const data = await AsyncStorage.getItem(KEYS.TASK_PREFIX + dateKey);
+    // Try new queue key
+    let data = await AsyncStorage.getItem(KEYS.QUEUE_PREFIX + dateKey);
+    // Try legacy key as fallback
+    if (!data) data = await AsyncStorage.getItem("empower_task_" + dateKey);
     if (!data) return null;
-    return JSON.parse(data) as DailyTask;
+
+    const parsed = JSON.parse(data);
+    // New format: has a `tasks` array
+    if (parsed && Array.isArray(parsed.tasks) && parsed.tasks.length > 0) {
+      return parsed as DailyQueue;
+    }
+    // Old single-task format — return null so caller regenerates
+    return null;
   } catch {
     return null;
   }
 }
 
-export async function saveDailyTask(dateKey: string, task: DailyTask): Promise<void> {
-  await AsyncStorage.setItem(KEYS.TASK_PREFIX + dateKey, JSON.stringify(task));
+export async function saveDailyQueue(dateKey: string, queue: DailyQueue): Promise<void> {
+  await AsyncStorage.setItem(KEYS.QUEUE_PREFIX + dateKey, JSON.stringify(queue));
 }
 
 // ─── Lock State (SecureStore for persistence across restarts) ─────────────────
-// SecureStore doesn't work on web, fall back to AsyncStorage
 async function secureSave(key: string, value: string): Promise<void> {
   if (Platform.OS === "web") {
     await AsyncStorage.setItem(key, value);
@@ -91,7 +103,9 @@ async function secureDelete(key: string): Promise<void> {
 
 export async function getLockUntil(): Promise<number | null> {
   try {
-    const val = await secureGet(KEYS.LOCK_UNTIL);
+    // Try new key then legacy
+    let val = await secureGet(KEYS.LOCK_UNTIL);
+    if (!val) val = await secureGet("empower_lock_until");
     if (!val) return null;
     const ts = parseInt(val, 10);
     return isNaN(ts) ? null : ts;
@@ -106,4 +120,6 @@ export async function setLockUntil(timestamp: number): Promise<void> {
 
 export async function clearLock(): Promise<void> {
   await secureDelete(KEYS.LOCK_UNTIL);
+  // Also clear legacy key
+  try { await secureDelete("empower_lock_until"); } catch {}
 }

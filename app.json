@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "Empower Degree",
-    "slug": "empower-degree",
+    "name": "Celestial Order",
+    "slug": "celestial-order",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "empowerdegree",
+    "scheme": "celestialorder",
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
     "splash": {

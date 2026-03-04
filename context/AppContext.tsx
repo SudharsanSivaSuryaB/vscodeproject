@@ -1,5 +1,5 @@
-// AppContext.tsx - Central state management for Empower Degree
-// Manages: user profile, today's task, XP, streaks, and lock mode
+// AppContext.tsx - Central state for Celestial Order
+// Manages: user profile, daily mission queue, XP, streaks, and lock mode
 import React, {
   createContext,
   useContext,
@@ -14,28 +14,31 @@ import { AppState, type AppStateStatus } from "react-native";
 import {
   getUserProfile,
   saveUserProfile,
-  getDailyTask,
-  saveDailyTask,
+  getDailyQueue,
+  saveDailyQueue,
   getLockUntil,
   setLockUntil,
   clearLock,
   type UserProfile,
 } from "@/utils/storage";
 import {
-  generateTask,
+  generateDailyQueue,
   getTodayKey,
   type DailyTask,
+  type DailyQueue,
+  type TaskStatus,
 } from "@/utils/taskGenerator";
 import { XP_DEDUCTION } from "@/utils/levelCalculator";
 
-// Default lock duration in milliseconds (2 hours)
 const LOCK_DURATION_MS = 2 * 60 * 60 * 1000;
-// Extension when app goes to background during lock (10 minutes)
 const LOCK_EXTENSION_MS = 10 * 60 * 1000;
 
 interface AppContextValue {
   profile: UserProfile | null;
-  todayTask: DailyTask | null;
+  todayTasks: DailyTask[];
+  currentTaskIndex: number;
+  currentTask: DailyTask | null;
+  isAllDone: boolean;
   lockUntil: number | null;
   isLocked: boolean;
   isLoading: boolean;
@@ -51,14 +54,21 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [todayTask, setTodayTask] = useState<DailyTask | null>(null);
+  const [todayTasks, setTodayTasks] = useState<DailyTask[]>([]);
+  const [currentTaskIndex, setCurrentTaskIndex] = useState(0);
   const [lockUntil, setLockUntilState] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
-  const lockBackgroundRef = useRef<number | null>(null);
 
-  // Derived: is the app currently locked?
   const isLocked = lockUntil !== null && lockUntil > Date.now();
+
+  // Current task in the queue
+  const currentTask: DailyTask | null = todayTasks[currentTaskIndex] ?? null;
+
+  // All 4 missions completed
+  const isAllDone =
+    todayTasks.length > 0 &&
+    todayTasks.every((t) => t.status === "COMPLETED");
 
   // ─── Initialize ────────────────────────────────────────────────────────────
   const initialize = useCallback(async () => {
@@ -71,7 +81,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       setProfile(userProfile);
 
-      // Check if lock is still active
       if (lockTs && lockTs > Date.now()) {
         setLockUntilState(lockTs);
       } else {
@@ -79,38 +88,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setLockUntilState(null);
       }
 
-      // Load or generate today's task
       const todayKey = getTodayKey();
-      let task = await getDailyTask(todayKey);
+      let queue = await getDailyQueue(todayKey);
 
-      if (!task) {
-        // No task yet today — generate fresh
-        task = generateTask();
-        await saveDailyTask(todayKey, task);
-      } else if (!task.durationMinutes && task.status === "PENDING") {
-        // Old task without durationMinutes (pre-migration) — regenerate so timer is correct
-        task = generateTask();
-        await saveDailyTask(todayKey, task);
-      } else if (task.status === "ACTIVE" && task.acceptedAt && task.durationMinutes) {
-        // Always recalculate the deadline from acceptedAt + durationMinutes
-        // This fixes tasks that were accepted before the timer fix was deployed (old 24h deadline)
-        const correctDeadline = task.acceptedAt + task.durationMinutes * 60 * 1000;
-        if (task.deadline !== correctDeadline) {
-          task.deadline = correctDeadline;
-          await saveDailyTask(todayKey, task);
+      if (!queue) {
+        // Fresh day — generate the ordered queue
+        queue = generateDailyQueue();
+        await saveDailyQueue(todayKey, queue);
+      } else {
+        // Migrate: fix deadline for the current active task
+        const tasks = [...queue.tasks];
+        const idx = queue.currentIndex;
+        let modified = false;
+
+        if (idx < tasks.length) {
+          const task = tasks[idx];
+          if (task.status === "ACTIVE" && task.acceptedAt && task.durationMinutes) {
+            const correct = task.acceptedAt + task.durationMinutes * 60 * 1000;
+            if (task.deadline !== correct) {
+              tasks[idx] = { ...task, deadline: correct };
+              modified = true;
+            }
+            if (tasks[idx].deadline < Date.now()) {
+              tasks[idx] = { ...tasks[idx], status: "FAILED" as TaskStatus };
+              modified = true;
+            }
+          } else if (
+            task.status === "ACTIVE" &&
+            task.deadline < Date.now()
+          ) {
+            tasks[idx] = { ...task, status: "FAILED" as TaskStatus };
+            modified = true;
+          }
         }
-        // Now check if the corrected deadline has already passed
-        if (task.deadline < Date.now()) {
-          task.status = "FAILED";
-          await saveDailyTask(todayKey, task);
+
+        if (modified) {
+          queue = { tasks, currentIndex: queue.currentIndex };
+          await saveDailyQueue(todayKey, queue);
         }
-      } else if (task.status === "ACTIVE" && task.deadline < Date.now()) {
-        // Task expired while active (no acceptedAt/durationMinutes — fallback)
-        task.status = "FAILED";
-        await saveDailyTask(todayKey, task);
       }
 
-      setTodayTask(task);
+      setTodayTasks(queue.tasks);
+      setCurrentTaskIndex(queue.currentIndex);
     } finally {
       setIsLoading(false);
     }
@@ -120,137 +139,154 @@ export function AppProvider({ children }: { children: ReactNode }) {
     initialize();
   }, [initialize]);
 
-  // ─── AppState listener - extend lock when going to background ─────────────
+  // ─── AppState listener ────────────────────────────────────────────────────
   useEffect(() => {
-    const subscription = AppState.addEventListener("change", async (nextState) => {
-      const prevState = appStateRef.current;
-      appStateRef.current = nextState;
-
-      // App went to background while locked - extend by 10 minutes
-      if (
-        prevState === "active" &&
-        (nextState === "background" || nextState === "inactive")
-      ) {
-        const currentLock = await getLockUntil();
-        if (currentLock && currentLock > Date.now()) {
-          const extended = currentLock + LOCK_EXTENSION_MS;
+    const subscription = AppState.addEventListener("change", async (next) => {
+      const prev = appStateRef.current;
+      appStateRef.current = next;
+      if (prev === "active" && (next === "background" || next === "inactive")) {
+        const current = await getLockUntil();
+        if (current && current > Date.now()) {
+          const extended = current + LOCK_EXTENSION_MS;
           await setLockUntil(extended);
           setLockUntilState(extended);
-          lockBackgroundRef.current = extended;
         }
       }
     });
-
     return () => subscription.remove();
   }, []);
 
-  // ─── Trigger lock mode ────────────────────────────────────────────────────
+  // ─── Helpers ──────────────────────────────────────────────────────────────
   const triggerLock = useCallback(async () => {
     const until = Date.now() + LOCK_DURATION_MS;
     await setLockUntil(until);
     setLockUntilState(until);
   }, []);
 
+  const persistQueue = useCallback(
+    async (tasks: DailyTask[], index: number) => {
+      setTodayTasks(tasks);
+      setCurrentTaskIndex(index);
+      await saveDailyQueue(getTodayKey(), { tasks, currentIndex: index });
+    },
+    []
+  );
+
   // ─── Accept task ──────────────────────────────────────────────────────────
-  // Deadline is recalculated from accept time + task's actual duration,
-  // not the original 24h accept window.
   const acceptTask = useCallback(async () => {
-    if (!todayTask) return;
+    if (!currentTask || currentTask.status !== "PENDING") return;
     const now = Date.now();
-    const durationMs = (todayTask.durationMinutes ?? 60) * 60 * 1000;
     const updated: DailyTask = {
-      ...todayTask,
+      ...currentTask,
       status: "ACTIVE",
       acceptedAt: now,
-      deadline: now + durationMs, // Real countdown based on task duration
+      deadline: now + (currentTask.durationMinutes ?? 60) * 60 * 1000,
     };
-    setTodayTask(updated);
-    await saveDailyTask(getTodayKey(), updated);
-  }, [todayTask]);
+    const newTasks = [...todayTasks];
+    newTasks[currentTaskIndex] = updated;
+    await persistQueue(newTasks, currentTaskIndex);
+  }, [currentTask, currentTaskIndex, todayTasks, persistQueue]);
 
-  // ─── Reject task (triggers lock) ─────────────────────────────────────────
+  // ─── Reject task ──────────────────────────────────────────────────────────
   const rejectTask = useCallback(async () => {
-    if (!todayTask) return;
-    const updated: DailyTask = { ...todayTask, status: "FAILED" };
-    setTodayTask(updated);
-    await saveDailyTask(getTodayKey(), updated);
+    if (!currentTask) return;
+    const newTasks = [...todayTasks];
+    newTasks[currentTaskIndex] = { ...currentTask, status: "FAILED" };
+    await persistQueue(newTasks, currentTaskIndex);
     await triggerLock();
 
-    // Deduct XP and reset streak
     if (profile) {
-      const updatedProfile: UserProfile = {
+      const updated: UserProfile = {
         ...profile,
         totalXP: Math.max(0, profile.totalXP - XP_DEDUCTION),
         currentStreak: 0,
         tasksFailed: profile.tasksFailed + 1,
         lastTaskDate: getTodayKey(),
       };
-      setProfile(updatedProfile);
-      await saveUserProfile(updatedProfile);
+      setProfile(updated);
+      await saveUserProfile(updated);
     }
-  }, [todayTask, profile, triggerLock]);
+  }, [currentTask, currentTaskIndex, todayTasks, profile, persistQueue, triggerLock]);
 
-  // ─── Complete task (award XP and streak) ─────────────────────────────────
+  // ─── Complete task ────────────────────────────────────────────────────────
+  // XP is awarded per task (durationMinutes * 0.5).
+  // Streak only increments when the final mission is completed.
   const completeTask = useCallback(async () => {
-    if (!todayTask || !profile) return;
-    const updated: DailyTask = {
-      ...todayTask,
+    if (!currentTask || !profile) return;
+
+    const newTasks = [...todayTasks];
+    newTasks[currentTaskIndex] = {
+      ...currentTask,
       status: "COMPLETED",
       completedAt: Date.now(),
     };
-    setTodayTask(updated);
-    await saveDailyTask(getTodayKey(), updated);
 
-    const newStreak = profile.currentStreak + 1;
-    const updatedProfile: UserProfile = {
+    const nextIndex = currentTaskIndex + 1;
+    const isLast = nextIndex >= newTasks.length;
+    const newIndex = isLast ? currentTaskIndex : nextIndex;
+
+    await persistQueue(newTasks, newIndex);
+
+    // XP for this task
+    let updated: UserProfile = {
       ...profile,
-      totalXP: profile.totalXP + todayTask.xpReward,
-      currentStreak: newStreak,
-      longestStreak: Math.max(profile.longestStreak, newStreak),
+      totalXP: profile.totalXP + currentTask.xpReward,
       tasksCompleted: profile.tasksCompleted + 1,
       lastTaskDate: getTodayKey(),
     };
-    setProfile(updatedProfile);
-    await saveUserProfile(updatedProfile);
-  }, [todayTask, profile]);
 
-  // ─── Fail task (deadline expired while active) ────────────────────────────
+    // Streak increments only on completing the last mission
+    if (isLast) {
+      const newStreak = profile.currentStreak + 1;
+      updated = {
+        ...updated,
+        currentStreak: newStreak,
+        longestStreak: Math.max(profile.longestStreak, newStreak),
+      };
+    }
+
+    setProfile(updated);
+    await saveUserProfile(updated);
+  }, [currentTask, currentTaskIndex, todayTasks, profile, persistQueue]);
+
+  // ─── Fail task (timer expired) ────────────────────────────────────────────
   const failTask = useCallback(async () => {
-    if (!todayTask) return;
-    const updated: DailyTask = { ...todayTask, status: "FAILED" };
-    setTodayTask(updated);
-    await saveDailyTask(getTodayKey(), updated);
+    if (!currentTask) return;
+    const newTasks = [...todayTasks];
+    newTasks[currentTaskIndex] = { ...currentTask, status: "FAILED" };
+    await persistQueue(newTasks, currentTaskIndex);
     await triggerLock();
 
     if (profile) {
-      const updatedProfile: UserProfile = {
+      const updated: UserProfile = {
         ...profile,
         totalXP: Math.max(0, profile.totalXP - XP_DEDUCTION),
         currentStreak: 0,
         tasksFailed: profile.tasksFailed + 1,
         lastTaskDate: getTodayKey(),
       };
-      setProfile(updatedProfile);
-      await saveUserProfile(updatedProfile);
+      setProfile(updated);
+      await saveUserProfile(updated);
     }
-  }, [todayTask, profile, triggerLock]);
+  }, [currentTask, currentTaskIndex, todayTasks, profile, persistQueue, triggerLock]);
 
-  // ─── Unlock (when lock expires) ──────────────────────────────────────────
+  // ─── Unlock ───────────────────────────────────────────────────────────────
   const unlockApp = useCallback(async () => {
     await clearLock();
     setLockUntilState(null);
   }, []);
 
-  // ─── Refresh profile from storage ────────────────────────────────────────
   const refreshProfile = useCallback(async () => {
-    const p = await getUserProfile();
-    setProfile(p);
+    setProfile(await getUserProfile());
   }, []);
 
   const value = useMemo(
     () => ({
       profile,
-      todayTask,
+      todayTasks,
+      currentTaskIndex,
+      currentTask,
+      isAllDone,
       lockUntil,
       isLocked,
       isLoading,
@@ -262,7 +298,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshProfile,
     }),
     [
-      profile, todayTask, lockUntil, isLocked, isLoading,
+      profile, todayTasks, currentTaskIndex, currentTask, isAllDone,
+      lockUntil, isLocked, isLoading,
       acceptTask, rejectTask, completeTask, failTask, unlockApp, refreshProfile,
     ]
   );
